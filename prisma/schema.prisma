@@ -1,0 +1,307 @@
+// TradeID Arena — Prisma Schema
+// PostgreSQL + NextAuth.js compatible
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ─── AUTH (NextAuth compatible) ───────────────────────────
+
+model Account {
+  id                String  @id @default(cuid())
+  userId            String
+  type              String
+  provider          String
+  providerAccountId String
+  refresh_token     String? @db.Text
+  access_token      String? @db.Text
+  expires_at        Int?
+  token_type        String?
+  scope             String?
+  id_token          String? @db.Text
+  session_state     String?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerAccountId])
+}
+
+model Session {
+  id           String   @id @default(cuid())
+  sessionToken String   @unique
+  userId       String
+  expires      DateTime
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model VerificationToken {
+  identifier String
+  token      String   @unique
+  expires    DateTime
+
+  @@unique([identifier, token])
+}
+
+// ─── USERS & ROLES ────────────────────────────────────────
+
+enum UserRole {
+  USER
+  TRADER
+  ADMIN
+}
+
+model User {
+  id            String    @id @default(cuid())
+  email         String    @unique
+  emailVerified DateTime?
+  name          String?
+  image         String?
+  passwordHash  String?   // для Credentials auth
+  role          UserRole  @default(USER)
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  accounts    Account[]
+  sessions    Session[]
+  trader      Trader?
+  application Application?
+  adminLogs   AdminLog[]  @relation("AdminActor")
+  clicks      CompanyClick[]
+  seasonParticipations SeasonParticipation[]
+
+  @@index([email])
+  @@index([role])
+}
+
+// ─── TRADER PROFILE ───────────────────────────────────────
+
+enum MarketType {
+  MOEX_PROP
+  CRYPTO
+  BROKER
+}
+
+enum VerifiedStatus {
+  UNVERIFIED
+  PENDING
+  VERIFIED
+}
+
+model Trader {
+  id             String         @id @default(cuid())
+  userId         String         @unique
+  slug           String         @unique // URL-friendly name
+  displayName    String
+  bio            String?        @db.Text
+  avatarUrl      String?
+  marketType     MarketType     @default(MOEX_PROP)
+  verifiedStatus VerifiedStatus @default(UNVERIFIED)
+  telegramHandle String?
+  journalUrl     String?
+  isPublic       Boolean        @default(true)
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime       @updatedAt
+
+  user         User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  metrics      TraderMetrics?
+  metricLogs   MetricLog[]
+  seasonParticipations SeasonParticipation[]
+
+  @@index([slug])
+  @@index([verifiedStatus])
+  @@index([marketType])
+}
+
+model TraderMetrics {
+  id               String   @id @default(cuid())
+  traderId         String   @unique
+  // ROI metrics
+  roi30d           Float    @default(0) // %
+  roi90d           Float    @default(0) // %
+  // Risk metrics
+  maxDrawdown90d   Float    @default(0) // % (positive value, e.g. 15 = 15%)
+  sharpe90d        Float    @default(0)
+  profitFactor90d  Float    @default(1)
+  winrate90d       Float    @default(0) // % (0-100)
+  riskScore        Int      @default(50) // 0-100
+  // Computed season score
+  seasonScore      Float    @default(0)
+  updatedAt        DateTime @updatedAt
+
+  trader Trader @relation(fields: [traderId], references: [id], onDelete: Cascade)
+}
+
+// Audit trail для изменений метрик
+model MetricLog {
+  id         String   @id @default(cuid())
+  traderId   String
+  fieldName  String?  // optional: specific field changed
+  oldValue   String?
+  newValue   String?
+  changedBy  String?  // adminId
+  roi        Float?   // snapshot of ROI at time of log
+  drawdown   Float?   // snapshot of drawdown
+  score      Float?   // snapshot of score
+  recordedAt DateTime @default(now())
+  createdAt  DateTime @default(now())
+
+  trader Trader @relation(fields: [traderId], references: [id], onDelete: Cascade)
+
+  @@index([traderId])
+}
+
+// ─── SEASONS ──────────────────────────────────────────────
+
+enum SeasonStatus {
+  UPCOMING
+  ACTIVE
+  FINISHED
+}
+
+model Season {
+  id          String       @id @default(cuid())
+  name        String       // "Season #1"
+  slug        String       @unique // "season-1"
+  description String?      @db.Text
+  rules       String?      @db.Text
+  status      SeasonStatus @default(UPCOMING)
+  startDate   DateTime
+  endDate     DateTime
+  createdAt   DateTime     @default(now())
+
+  participations SeasonParticipation[]
+
+  @@index([status])
+}
+
+model SeasonParticipation {
+  id        String   @id @default(cuid())
+  seasonId  String
+  traderId  String
+  userId    String
+  joinedAt  DateTime @default(now())
+
+  season Season @relation(fields: [seasonId], references: [id])
+  trader Trader @relation(fields: [traderId], references: [id])
+  user   User   @relation(fields: [userId], references: [id])
+
+  @@unique([seasonId, traderId])
+}
+
+// ─── COMPANIES / PARTNERS ─────────────────────────────────
+
+model Company {
+  id           String   @id @default(cuid())
+  name         String
+  slug         String   @unique
+  description  String?  @db.Text
+  logoUrl      String?
+  websiteUrl   String
+  referralLink String   // Affiliate / referral URL
+  referralCode String?  // Code for tracking
+  isActive     Boolean  @default(true)
+  sortOrder    Int      @default(0)
+  tags         String[] // ["prop", "moex", "crypto"]
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  clicks       CompanyClick[]
+  applications Application[]
+
+  @@index([isActive])
+  @@index([slug])
+}
+
+// Referral click tracking
+model CompanyClick {
+  id          String   @id @default(cuid())
+  companyId   String
+  userId      String?  // null если неавторизованный
+  ip          String?  // IP for dedup
+  utmSource   String?
+  utmMedium   String?
+  utmCampaign String?
+  userAgent   String?
+  referer     String?
+  createdAt   DateTime @default(now())
+
+  company Company @relation(fields: [companyId], references: [id])
+  user    User?   @relation(fields: [userId], references: [id])
+
+  @@index([companyId])
+  @@index([createdAt])
+}
+
+// ─── APPLICATIONS (заявки трейдеров) ──────────────────────
+
+enum ApplicationStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+model Application {
+  id              String            @id @default(cuid())
+  userId          String            @unique // 1 заявка на пользователя
+  name            String
+  email           String
+  telegram        String
+  experience      String            // "1-3 years" etc.
+  marketType      MarketType
+  resultsUrl      String?           // ссылка на результаты
+  comment         String?           @db.Text
+  agreedToTerms   Boolean           @default(false)
+  agreedToRules   Boolean           @default(false)
+  status          ApplicationStatus @default(PENDING)
+  reviewedBy      String?           // adminId (legacy)
+  reviewedById    String?           // adminId FK
+  reviewNote      String?
+  reviewedAt      DateTime?
+  companyId       String?           // если пришёл от компании
+  createdAt       DateTime          @default(now())
+  updatedAt       DateTime          @updatedAt
+
+  user    User     @relation(fields: [userId], references: [id])
+  company Company? @relation(fields: [companyId], references: [id])
+
+  @@index([status])
+  @@index([createdAt])
+}
+
+// ─── ADMIN LOGS ───────────────────────────────────────────
+
+model AdminLog {
+  id        String   @id @default(cuid())
+  actorId   String   // adminId
+  action    String   // "APPROVE_APPLICATION", "SET_VERIFIED", etc.
+  targetType String  // "Application", "Trader", "Company"
+  targetId  String
+  metadata  Json?    // дополнительные данные
+  createdAt DateTime @default(now())
+
+  actor User @relation("AdminActor", fields: [actorId], references: [id])
+
+  @@index([actorId])
+  @@index([createdAt])
+}
+
+// ─── ANALYTICS EVENTS (простые) ───────────────────────────
+
+model AnalyticsEvent {
+  id        String   @id @default(cuid())
+  event     String   // "pageview", "cta_click", "apply_start"
+  page      String?
+  userId    String?
+  ip        String?
+  userAgent String?
+  metadata  Json?
+  createdAt DateTime @default(now())
+
+  @@index([event])
+  @@index([createdAt])
+}
